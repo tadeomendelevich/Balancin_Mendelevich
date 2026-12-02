@@ -483,7 +483,6 @@ TIM_HandleTypeDef htim1;
 TIM_HandleTypeDef htim2;
 TIM_HandleTypeDef htim3;
 TIM_HandleTypeDef htim4;
-TIM_HandleTypeDef htim5;
 
 UART_HandleTypeDef huart1;
 
@@ -701,7 +700,7 @@ static float linea_error_display        = 0.0f;  // último error de línea, par
 static uint8_t linea_detectada_display   = 0;      // línea detectada en el ciclo actual, para telemetría WiFi
 static float pwm_saturado_prev = 0.0f;
 static float error_previo = 0.0f;
-static uint8_t balance_hold_activo = 0;
+static uint8_t balance_en_punto_dulce = 0;
 static uint32_t obj_ignorar_hasta_ms = 0;  // ignora sensores de objeto hasta este tick
 static uint8_t  obj_falso_disparo_bloqueo = 0;   // tras falso positivo, espera que ADC5-ADC8 queden libres
 static uint8_t  prev_todos_negros        = 1;  // todos los sensores de línea en negro (robot en el aire)
@@ -846,7 +845,6 @@ static void MX_TIM3_Init(void);
 static void MX_TIM2_Init(void);
 static void MX_TIM4_Init(void);
 static void MX_USART1_UART_Init(void);
-static void MX_TIM5_Init(void);
 /* USER CODE BEGIN PFP */
 static int  uart_send_byte(uint8_t byte);
 
@@ -1895,9 +1893,7 @@ static void Ctrl_FiltroIMU(void)
     const float ANG_SIGN = +1.0f;
 
     // Gyro crudo (int16 LSB) → velocidad angular en °/s: se divide por la
-    // sensibilidad [LSB por °/s]. El valor teórico del datasheet para el
-    // fondo de escala configurado sería 131 (±250 dps), pero 100 es el que
-    // quedó calibrado empíricamente contra giros reales medidos en el robot
+    // sensibilidad [LSB por °/s].
     giro_velocidad_dps = ANG_SIGN * ((float)giro_x / 100.0f);   // Escalado del sensor: LSB crudos / sensibilidad -> deg/s
     if (giro_velocidad_dps >  250.0f) giro_velocidad_dps =  250.0f;
     if (giro_velocidad_dps < -250.0f) giro_velocidad_dps = -250.0f;
@@ -2348,7 +2344,7 @@ static void Ctrl_CambiosDeEstado(void)
         linea_integral_velocidad   = 0.0f;
         linea_deficit_angulo_extra = 0.0f;
         linea_escape_reversa_angulo  = 0.0f;
-        balance_hold_activo = 0;
+        balance_en_punto_dulce = 0;
         vel_rueda_der_rps   = 0.0f;
         vel_rueda_izq_rps    = 0.0f;
         linea_estado          = LINE_STATE_FOLLOWING;
@@ -3184,7 +3180,7 @@ static void Ctrl_DeteccionCaida(void)
                                 ? HAL_GetTick() + CAIDA_ALERTA_DISPLAY_MS : 0;
             f_caido = 1;
             integral            = 0.0f;
-            balance_hold_activo = 0;
+            balance_en_punto_dulce = 0;
             ReiniciarVelocidad();
             ReiniciarPIDLinea();
             ajuste_direccion = 0.0f;
@@ -3267,7 +3263,7 @@ static void Ctrl_DeteccionCaida(void)
             roll_accel_filtrado      = accel_angulo_grados;
             roll_filtrado_grados = accel_angulo_grados;
             integral                  = 0.0f;
-            balance_hold_activo       = 0;
+            balance_en_punto_dulce       = 0;
             ReiniciarVelocidad();
             ReiniciarPIDLinea();
             ajuste_direccion       = 0.0f;
@@ -3301,7 +3297,7 @@ static void Ctrl_DeteccionCaida(void)
 // ─────────────────────────────────────────────────────────────────────
 static void Ctrl_PIDBalance(void)
 {
-    error   = setpoint_dinamico_final - roll_filtrado_grados;
+    error   = setpoint_dinamico_final - roll_filtrado_grados;	// En base a lo que quiero que haga el auto (el modo en el que estoy)
     float error_control = error;
     termino_p  = 0.0f;
     termino_i  = 0.0f;
@@ -3348,18 +3344,15 @@ static void Ctrl_PIDBalance(void)
             float balance_escala_p = 1.0f;
             float balance_escala_d  = 1.0f;
 
-            // Excluye también LOST_AVANZA/EDGE_AVANZA/OBJ_BUSCAR_PARED: sin
-            // esto, el hold se activa con error chico y silencia el PID justo cuando
-            // debe empujar. OBJ_BUSCAR_PARED (avance post-giro de 90° buscando la
-            // pared) se agregó porque "casi no avanza" — mismo patrón de bug.
-            // MANUAL_CONTROL nunca había tenido esta exclusión: con un comando de
-            // adelante/atrás activo, apenas la inclinación real se acercaba al
-            // setpoint (error chico) el hold entraba y ponía balance_escala_p=0,
-            // matando la autoridad del PID justo cuando tenía que sostener el
-            // avance — la causa real de "el comando llega pero no logra avanzar
-            // ni retroceder". Solo se excluye mientras hay un comando activo
-            // (manual_setpoint_comando != 0); con el robot realmente idle en MANUAL,
-            // el hold sigue sosteniendo el balance estático como antes.
+            // Hold de equilibrio = MODO REPOSO en la "zona dulce": con el robot
+            // casi derecho y casi quieto, apaga el P (y vacía de a poco la
+            // integral) para que no tiemble peleando contra el ruido del sensor.
+            // No mantiene la posición en el piso (eso es la estación por rueda).
+            //   1-2) Si el robot TIENE que avanzar (línea visible, estados de
+            //        avance/esquive, o comando manual activo) el reposo se prohíbe:
+            //        ahí el error también es chico y apagar el P lo deja sin fuerza.
+            //   3-4) Si no, histéresis: entra con |e|<=0,25° y gyro<=2°/s, sale
+            //        con |e|>=0,45° o gyro>=6°/s (así no titila en el borde).
             if (estado_robot == ROBOT_STATE_LINE_FOLLOWING &&
                 (linea_detectada ||
                  linea_estado == LINE_STATE_LOST_AVANZA ||
@@ -3374,18 +3367,18 @@ static void Ctrl_PIDBalance(void)
                  linea_estado == LINE_STATE_OBJ_BORDEAR_PARED ||
                  linea_estado == LINE_STATE_OBJ_PARED_LIBRE ||
                  linea_estado == LINE_STATE_OBJ_GIRO_PARED))
-                balance_hold_activo = 0;
+                balance_en_punto_dulce = 0;
             else if ((estado_robot == ROBOT_STATE_MANUAL_CONTROL || manual_override_linea) &&
                      fabsf(manual_setpoint_comando) > 0.01f)
-                balance_hold_activo = 0;
-            else if (!balance_hold_activo) {
+                balance_en_punto_dulce = 0;
+            else if (!balance_en_punto_dulce) {
                 if (error_abs <= BALANCE_HOLD_ENTRA_ANGULO_GRADOS &&
                     abs_gyro  <= BALANCE_HOLD_ENTRA_GIRO_DPS)
-                    balance_hold_activo = 1;
+                    balance_en_punto_dulce = 1;
             } else {
                 if (error_abs >= BALANCE_HOLD_SALE_ANGULO_GRADOS ||
                     abs_gyro  >= BALANCE_HOLD_SALE_GIRO_DPS)
-                    balance_hold_activo = 0;
+                    balance_en_punto_dulce = 0;
             }
 
             {
@@ -3399,7 +3392,7 @@ static void Ctrl_PIDBalance(void)
                 if (x > 1.0f) x = 1.0f;
                 float escala_suave = ZONA_SUAVE_ESCALA_MIN + (1.0f - ZONA_SUAVE_ESCALA_MIN) * x;   // Interpolacion lineal (lerp) entre 0.35 y 1.0
 
-                if (balance_hold_activo) {
+                if (balance_en_punto_dulce) {
                     // Hold: anula P y mantiene D con la escala suave.
                     // I conserva el valor calculado al inicio del ciclo;
                     // aquí se descarga la integral un 2%; después se aplica
@@ -3417,7 +3410,7 @@ static void Ctrl_PIDBalance(void)
             termino_d *= balance_escala_d;
         }
 
-        salida_pid = termino_p + termino_i + termino_d;   // Salida PID = suma de los tres terminos
+        salida_pid = termino_p + termino_i + termino_d;   // Salida PID = suma de los tres terminos (%de PWM)
 
         error_previo = error_control;
         pwm_comando = salida_pid;
@@ -5381,7 +5374,6 @@ int main(void)
   MX_TIM2_Init();
   MX_TIM4_Init();
   MX_USART1_UART_Init();
-  MX_TIM5_Init();
   /* USER CODE BEGIN 2 */
 
   // ── I2C Bus Recovery ─────────────────────────────────────────────────────
@@ -5603,22 +5595,22 @@ int main(void)
 	  {
 	      static uint32_t last_ctrl_ms = 0;
 
-	      if (mpu_dato_listo_ctrl) {
+	      if (mpu_dato_listo_ctrl) {	// Llega dato del MPU listo para ser usado
 	          mpu_dato_listo_ctrl = 0;
 	          last_ctrl_ms = HAL_GetTick();
 	          ControlCiclo10ms();
 	      }
 
-	      if (mpu_inicializado && last_ctrl_ms != 0 &&
+	      if (mpu_inicializado && last_ctrl_ms != 0 &&	// Si no llega un dato en 150ms
 	          (HAL_GetTick() - last_ctrl_ms) > 150U) {
-	          I2C1_Recover();
+	          I2C1_Recover();	// Reinicio canales I2C, vacio buffer I2C, y reseteo fisicamente los pines SDA SCL
 	          mpu_pedido_pendiente = 1;
 	          MPU6050_StartRead_DMA();
 	          last_ctrl_ms = HAL_GetTick();
 	      }
 	  }
 
-	  if (I2C_Manager_IsProcessPending()) {
+	  if (I2C_Manager_IsProcessPending()) {	//¿hay algo en la cola para arrancar?
 	      I2C_Manager_Process();
 	  }
 
@@ -5699,7 +5691,7 @@ void SystemClock_Config(void)
   RCC_OscInitTypeDef RCC_OscInitStruct = {0};
   RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
 
-  /** Configure the main internal regulator salida_pid voltage
+  /** Configure the main internal regulator output voltage
   */
   __HAL_RCC_PWR_CLK_ENABLE();
   __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
@@ -5813,7 +5805,6 @@ static void MX_ADC1_Init(void)
   */
   sConfig.Channel = ADC_CHANNEL_5;
   sConfig.Rank = 5;
-  sConfig.SamplingTime = ADC_SAMPLETIME_480CYCLES;
   if (HAL_ADC_ConfigChannel(&hadc1, &sConfig) != HAL_OK)
   {
     Error_Handler();
@@ -6079,51 +6070,6 @@ static void MX_TIM4_Init(void)
 
   /* USER CODE END TIM4_Init 2 */
   HAL_TIM_MspPostInit(&htim4);
-
-}
-
-/**
-  * @brief TIM5 Initialization Function
-  * @param None
-  * @retval None
-  */
-static void MX_TIM5_Init(void)
-{
-
-  /* USER CODE BEGIN TIM5_Init 0 */
-
-  /* USER CODE END TIM5_Init 0 */
-
-  TIM_ClockConfigTypeDef sClockSourceConfig = {0};
-  TIM_MasterConfigTypeDef sMasterConfig = {0};
-
-  /* USER CODE BEGIN TIM5_Init 1 */
-
-  /* USER CODE END TIM5_Init 1 */
-  htim5.Instance = TIM5;
-  htim5.Init.Prescaler = 95;
-  htim5.Init.CounterMode = TIM_COUNTERMODE_UP;
-  htim5.Init.Period = 1999;
-  htim5.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
-  htim5.Init.AutoReloadPreload = TIM_AUTORELOAD_PRELOAD_ENABLE;
-  if (HAL_TIM_Base_Init(&htim5) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  sClockSourceConfig.ClockSource = TIM_CLOCKSOURCE_INTERNAL;
-  if (HAL_TIM_ConfigClockSource(&htim5, &sClockSourceConfig) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  sMasterConfig.MasterOutputTrigger = TIM_TRGO_RESET;
-  sMasterConfig.MasterSlaveMode = TIM_MASTERSLAVEMODE_DISABLE;
-  if (HAL_TIMEx_MasterConfigSynchronization(&htim5, &sMasterConfig) != HAL_OK)
-  {
-    Error_Handler();
-  }
-  /* USER CODE BEGIN TIM5_Init 2 */
-
-  /* USER CODE END TIM5_Init 2 */
 
 }
 

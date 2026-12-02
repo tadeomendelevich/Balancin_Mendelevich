@@ -108,7 +108,7 @@ void MPU6050_GetGyro(int16_t *gx, int16_t *gy, int16_t *gz) {
     if (gz) *gz = gz_real;
 }
 
-void MPU6050_ProcessDMA(void) {
+void MPU6050_ProcessDMA(void) {	// Proceso los datos crudos (LSB - Least Significant Bit) de la mpu
     // --- Procesar Acelerómetro (bytes 0-5) ---
     int16_t raw_ax = (int16_t)(mpu_dma_buffer[0] << 8 | mpu_dma_buffer[1]);   // Recomposicion big-endian: byte alto << 8 | byte bajo
     int16_t raw_ay = (int16_t)(mpu_dma_buffer[2] << 8 | mpu_dma_buffer[3]);

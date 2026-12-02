@@ -501,7 +501,7 @@ Esta sección **no describe el chip**, describe el proyecto. Dos valores importa
 
 | Clave | Valor | Por qué importa |
 |---|---|---|
-| `StackSize` | `0x400` = **1 KB** | ajustado. Un array local grande en una función te desborda la pila **sin error de compilación** |
+| `StackSize` | `0x1000` = **4 KB** | era 0x400 hasta 2026-12-01. Un array local grande en una función te desborda la pila **sin error de compilación** |
 | `HeapSize` | `0x200` = 512 B | el firmware no usa `malloc`, así que casi no se toca |
 | `FirmwarePackage` | `STM32Cube FW_F4 V1.28.3` | **la versión del HAL**. Cambiarla cambia el código generado |
 | `TargetToolchain` | `STM32CubeIDE` | genera `.cproject`/`.project` de Eclipse |
@@ -509,13 +509,20 @@ Esta sección **no describe el chip**, describe el proyecto. Dos valores importa
 | `LibraryCopy` | `1` | copia el HAL al proyecto en vez de referenciarlo |
 | `CoupleFile` | `false` | todo en `main.c`, sin `.c` por periférico |
 
-**El stack de 1 KB explica una decisión de diseño del firmware.** La foto de datos del
-display (`PantallaDatos`, ~50 campos) vive en **RAM estática** y no en la pila justamente
-por esto: sumarle ~184 bytes al stack del dibujado, con 1 KB total, es jugar con fuego.
+**Trampa real que ya pasó: el linker NO tiene bloques USER CODE.** El 2026-06-29 hubo un
+*stack overflow* en `ControlCiclo10ms` y la pila se subió a 4 KB editando a mano
+`STM32F411CEUX_FLASH.ld` (`_Min_Stack_Size = 0x1000`), pero el `.ioc` siguió en 0x400. Al
+regenerar el 2026-12-01 (para sacar el TIM5), CubeMX reescribió el linker desde el `.ioc` y
+la pila volvió a 1 KB sin avisar. Desde ese día el valor vive en el `.ioc`
+(*Project Manager → Linker Settings → Minimum Stack Size*): **cualquier cambio de pila o heap
+se hace ahí, nunca en el `.ld`**.
+
+La foto de datos del display (`PantallaDatos`, ~50 campos) vive en **RAM estática** y no en
+la pila por la misma razón: no gastar stack en el dibujado.
 
 Si alguna vez tenés un *hard fault* raro al entrar a una función con muchos locales,
-empezá por acá: `StackSize` a `0x800` (2 KB). El F411CE tiene 128 KB de RAM, así que
-sobra lugar.
+revisá primero que el `.ld` siga en 0x1000. El F411CE tiene 128 KB de RAM, así que sobra
+lugar para subirla más.
 
 ---
 
