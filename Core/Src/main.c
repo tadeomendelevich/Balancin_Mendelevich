@@ -766,7 +766,6 @@ static uint8_t  obj_pared_linea_confirma_cnt = 0;     // debounce compartido por
 static uint8_t  linea_sensores_activos       = 0;     // sensores de línea sobre el umbral en ESTE ciclo (sin contar los de cuarentena)
 static float    obj_pared_giro_neto          = 0.0f;  // giro neto (gyro, CON signo) desde que arranco el bordeado [grados]
 
-volatile uint8_t contador_tick2ms = 0;
 static uint8_t encoder_muestreo_inicializado = 0;
 static uint8_t encoder_der_estado_prev = 0;
 static uint8_t encoder_izq_estado_prev  = 0;
@@ -944,9 +943,6 @@ void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim) {
         SampleEncoders250us();
     }
 
-    if (htim->Instance == TIM5) {        // 2 ms
-    	if (contador_tick2ms < 10) contador_tick2ms++;
-    }
 }
 
 
@@ -973,20 +969,22 @@ void HAL_I2C_ErrorCallback(I2C_HandleTypeDef *hi2c)
     }
 }
 
+// La llama la HAL desde la interrupción del DMA2 Stream0 cada 250 us, cuando el
+// DMA terminó de copiar los 8 canales en adc_valores[].
 void HAL_ADC_ConvCpltCallback(ADC_HandleTypeDef *hadc)
 {
-    if (hadc->Instance == ADC1) {
+    if (hadc->Instance == ADC1) {   // Confirma que el aviso es del ADC1
         // Seqlock: impar mientras se publica, par cuando el historial es coherente.
-        adc_foto_secuencia++;
-        __DMB();
-        uint8_t row = adc_historial_escritura;
+        adc_foto_secuencia++;       // Queda IMPAR: "estoy escribiendo, no leas"
+        __DMB();                    // Barrera: ese ++ queda escrito ANTES de copiar los datos
+        uint8_t row = adc_historial_escritura;          // Fila donde toca guardar (0..31)
         for (uint8_t ch = 0; ch < 8; ++ch)
-            adc_historial[row][ch] = adc_valores[ch];
-        adc_historial_escritura = (uint8_t)((row + 1U) % ADC_HISTORIAL_TAMANO);   // Buffer circular por modulo: al llegar al final vuelve a 0
+            adc_historial[row][ch] = adc_valores[ch];   // Copia los 8 canales: en 250 us el DMA pisa adc_valores[]
+        adc_historial_escritura = (uint8_t)((row + 1U) % ADC_HISTORIAL_TAMANO);   // Próxima fila. Buffer circular por modulo: al llegar al final vuelve a 0
         if (adc_historial_cantidad < ADC_HISTORIAL_TAMANO)
-            adc_historial_cantidad++;
-        __DMB();
-        adc_foto_secuencia++;
+            adc_historial_cantidad++;   // Filas válidas: crece hasta 32 y ahí queda
+        __DMB();                    // Barrera: los datos quedan escritos ANTES del ++ final
+        adc_foto_secuencia++;       // Vuelve a PAR: "terminé, ya se puede leer"
     }
 }
 
@@ -1128,18 +1126,18 @@ void ActualizarMedianaADC(void) {
     uint16_t channel_samples[ADC_HISTORIAL_TAMANO];
     uint32_t seq_before, seq_after;
     uint8_t muestras_cantidad;
-    for (;;) {
-        seq_before = adc_foto_secuencia;
-        if (seq_before & 1U) continue;
-        __DMB();
-        muestras_cantidad = adc_historial_cantidad;
-        for (uint8_t i = 0; i < muestras_cantidad; ++i)
-            for (uint8_t ch = 0; ch < 8; ++ch)
-                history_copy[i][ch] = adc_historial[i][ch];
-        __DMB();
-        seq_after = adc_foto_secuencia;
-        if (seq_before == seq_after && !(seq_after & 1U)) break;
-    }
+    for (;;) {	// CICLO BLOQUEANTE FINITO (DECENAS DE us, tarda menos que los 250us entre ciclos de adc)
+        seq_before = adc_foto_secuencia;        // Anota el contador ANTES de copiar
+        if (seq_before & 1U) continue;          // Último bit en 1 = impar = están escribiendo: empieza de nuevo
+        __DMB();                                // barrera: lo que está antes se termina sí o sí antes de empezar lo que está después (aseguro orden de la tabla explcito)
+        muestras_cantidad = adc_historial_cantidad;       // Filas válidas (32; menos si recién arrancó)
+        for (uint8_t i = 0; i < muestras_cantidad; ++i)   // Recorre las filas (lecturas)...
+            for (uint8_t ch = 0; ch < 8; ++ch)            // ...y en cada fila los 8 sensores
+                history_copy[i][ch] = adc_historial[i][ch];   // Copia propia: nadie más la toca
+        __DMB();                                // Barrera: termina la copia antes de volver a mirar el contador
+        seq_after = adc_foto_secuencia;         // Lee el contador DESPUÉS de copiar
+        if (seq_before == seq_after && !(seq_after & 1U)) break;   // No cambió y es par: copia buena, sale
+    }                                           // Si cambió, la copia puede estar mezclada: la repite
 
     if (muestras_cantidad == 0) return;
 
@@ -5442,7 +5440,6 @@ int main(void)
   HAL_NVIC_SetPriority(EXTI15_10_IRQn,    2, 0);  // MPU (PB12)
   HAL_NVIC_SetPriority(TIM2_IRQn,         3, 0);  // muestreo de encoders, debajo de DMA/I2C y MPU
   HAL_NVIC_DisableIRQ(EXTI9_5_IRQn);              // PA8 ya no interrumpe
-  HAL_NVIC_SetPriority(TIM5_IRQn,         6, 0);  // libre / no usado por encoders
 
   wifiSSID     = wifiProfiles[WIFI_PERFIL_ACTIVO].ssid;
   wifiPassword = wifiProfiles[WIFI_PERFIL_ACTIVO].password;
@@ -5455,7 +5452,7 @@ int main(void)
       Error_Handler();
   }
   HAL_TIM_Base_Start_IT(&htim1);   // 10 ms
-  HAL_TIM_Base_Start_IT(&htim2);   // 250 us (si lo vas a usar)
+  HAL_TIM_Base_Start_IT(&htim2);   // 250 us
   HAL_GPIO_WritePin(GPIOB, GPIO_PIN_10, GPIO_PIN_RESET);
 
   I2C_Manager_Init();
@@ -5664,6 +5661,7 @@ int main(void)
           if (estado_robot == ROBOT_STATE_IDLE) Wifi_ApplyMode(wifi_modo_pendiente);
           wifi_modo_pendiente = 0;
       }
+
       ESP01_Task();
 	  ProcessEspRxLimited();
 	  UNER_Task(); 		// Procesa tramas UNER recibidas

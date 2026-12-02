@@ -690,7 +690,6 @@ se hicieron conservaron el orden justamente por esto.
 | `Ctrl_SteeringLazoCerrado` + `ComputeSteeringPID` | `direccion_pid_habilitado` está **hardcodeado en 0**: corre 100 veces por segundo solo para escribir `0.0f`. Feature apagada, no residuo |
 | `roll_accel_filtrado` | se envía en el CSV pero **solo se asigna al recuperarse de una caída** → el dato que ves en Qt está congelado |
 | `MODIFY_BETA_G/A` (0xBC/0xBD) | vestigiales: los betas son defines fijos, el firmware responde UNKNOWN |
-| TIM5 | inicializado pero nunca arrancado (era el re-habilitador de EXTI de encoders) |
 | `dt_real` (etapa 6) | **solo telemetría**: el control usa `DT_CTRL_FIJO` siempre |
 | 11 de los 20 sub-estados de línea | **inalcanzables** — toda la recuperación de línea perdida (180° y 90°). Ver [5.3](#53-los-11-sub-estados-inalcanzables) |
 

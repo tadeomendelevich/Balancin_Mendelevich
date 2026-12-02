@@ -8,7 +8,7 @@
 1. [Qué es el `.ioc` y cómo se lee](#1-qué-es-el-ioc-y-cómo-se-lee)
 2. [Cómo estudiarlo: las tres vistas](#2-cómo-estudiarlo-las-tres-vistas)
 3. [El árbol de reloj](#3-el-árbol-de-reloj) — de 25 MHz a 96 MHz
-4. [Los cinco timers](#4-los-cinco-timers) — con la cuenta de cada frecuencia
+4. [Los cuatro timers](#4-los-cuatro-timers) — con la cuenta de cada frecuencia
 5. [La cadena del ADC](#5-la-cadena-del-adc) — TIM2 → ADC → DMA circular
 6. [Los tres streams de DMA](#6-los-tres-streams-de-dma)
 7. [NVIC: la trampa de los ceros](#7-nvic-la-trampa-de-los-ceros)
@@ -214,7 +214,7 @@ nada que mejorar acá.
 
 ---
 
-## 4. Los cinco timers
+## 4. Los cuatro timers
 
 Todos cuelgan de un reloj de **96 MHz** (TIM1 por APB2 directo; TIM2-5 por el ×2 de APB1).
 
@@ -232,7 +232,6 @@ El `+1` es porque los registros cuentan **desde 0**. Olvidarlo es el error clás
 | **TIM2** | `Prescaler=95`<br/>`Period=249`<br/>`TRGO=UPDATE` | 96e6 / 96 / 250 | **4 kHz** | muestrea encoders **+ dispara el ADC** |
 | **TIM3** | `Prescaler=0`<br/>`Period=959` | 96e6 / 1 / 960 | **100 kHz** | PWM motor derecho (CH1, CH2) |
 | **TIM4** | `Prescaler=0`<br/>`Period=959` | 96e6 / 1 / 960 | **100 kHz** | PWM motor izquierdo (CH1, CH2) |
-| **TIM5** | `Prescaler=95`<br/>`Period=1999` | 96e6 / 96 / 2000 | 500 Hz | **nunca se arranca** — residuo |
 
 ### Lo que hay que entender de cada uno
 
@@ -253,11 +252,6 @@ te dejaría con menos pasos de duty.
 **Por qué 100 kHz y no 20 kHz:** arriba de ~20 kHz el motor no chilla (fuera del rango
 audible). 100 kHz además da una respuesta de corriente más suave. El costo es que el
 driver tiene que poder conmutar así de rápido.
-
-**TIM5 — residuo.** Era el que re-habilitaba las EXTI de los encoders en el esquema viejo.
-Se inicializa (`MX_TIM5_Init()`) pero **nunca se le hace `HAL_TIM_Base_Start_IT`**, así
-que no genera interrupciones. Está en el `.ioc` y se podría sacar; se dejó porque quitarlo
-no gana nada y toca el `.ioc`.
 
 ---
 
@@ -389,7 +383,6 @@ HAL_NVIC_SetPriority(DMA1_Stream1_IRQn, 0, 0);  // I2C1 TX DMA
 HAL_NVIC_SetPriority(DMA2_Stream0_IRQn, 2, 0);  // ADC1 DMA
 HAL_NVIC_SetPriority(EXTI15_10_IRQn,    2, 0);  // MPU (PB12)
 HAL_NVIC_SetPriority(TIM2_IRQn,         3, 0);  // encoders
-HAL_NVIC_SetPriority(TIM5_IRQn,         6, 0);  // libre
 ```
 
 **Y funciona porque el orden de ejecución lo salva:**
